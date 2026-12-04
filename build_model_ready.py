@@ -1,6 +1,5 @@
 from pathlib import Path
 import pandas as pd
-import numpy as np
 
 BASE_DIR = Path(__file__).resolve().parent
 PANEL_DIR = BASE_DIR / "panel"
@@ -11,8 +10,8 @@ MAIN_DATA = PANEL_DIR / "main_data.parquet"
 MODEL_CSV = MODEL_DIR / "main_data_model_ready.csv"
 MODEL_PARQUET = MODEL_DIR / "main_data_model_ready.parquet"
 
-def main():
-    df = pd.read_parquet(MAIN_DATA).copy()
+def build_model_ready(panel: pd.DataFrame) -> pd.DataFrame:
+    df = panel.copy()
 
     df["snapshot_date"] = pd.to_datetime(df["snapshot_date"], errors="coerce")
     df["price_update_ts"] = pd.to_datetime(df["price_update_ts"], errors="coerce")
@@ -20,12 +19,15 @@ def main():
 
     df = df.sort_values(["station_id", "fuel_type", "snapshot_date"]).reset_index(drop=True)
 
-    # lags within station x fuel
+    # A previous observation is a daily lag only when the snapshots are adjacent.
     group_keys = ["station_id", "fuel_type"]
-
-    df["price_lag_1"] = df.groupby(group_keys)["price_eur"].shift(1)
+    history = df.groupby(group_keys)
+    previous_date = history["snapshot_date"].shift(1)
+    adjacent_days = (df["snapshot_date"] - previous_date).eq(pd.Timedelta(days=1))
+    df["price_lag_1"] = history["price_eur"].shift(1).where(adjacent_days)
     df["price_change_1d"] = df["price_eur"] - df["price_lag_1"]
-    df["changed_price_today"] = np.where(df["price_change_1d"].fillna(0).abs() > 1e-12, 1, 0)
+    change = df["price_change_1d"]
+    df["changed_price_today"] = change.abs().gt(1e-12).astype("Int8").mask(change.isna())
 
     # FE helpers
     df["day_id"] = df["snapshot_date"].astype("category").cat.codes
@@ -40,15 +42,11 @@ def main():
     df["municipality_fuel_day_mean_price"] = df.groupby(grp)["price_eur"].transform("mean")
     df["municipality_fuel_day_station_count"] = df.groupby(grp)["station_id"].transform("count")
 
-    # mean of others only
-    df["municipality_fuel_day_mean_other"] = np.where(
-        df["municipality_fuel_day_station_count"] > 1,
-        (
-            df["municipality_fuel_day_mean_price"] * df["municipality_fuel_day_station_count"]
-            - df["price_eur"]
-        ) / (df["municipality_fuel_day_station_count"] - 1),
-        np.nan
-    )
+    # Use the same nonmissing prices for the sum and denominator.
+    grouped_prices = df.groupby(grp)["price_eur"]
+    other_count = grouped_prices.transform("count") - 1
+    other_sum = grouped_prices.transform("sum") - df["price_eur"]
+    df["municipality_fuel_day_mean_other"] = other_sum / other_count.where(other_count > 0)
 
     df["price_deviation_from_municipality_mean"] = df["price_eur"] - df["municipality_fuel_day_mean_price"]
     df["price_deviation_from_municipality_others"] = df["price_eur"] - df["municipality_fuel_day_mean_other"]
@@ -85,8 +83,11 @@ def main():
     ]
 
     other_cols = [c for c in df.columns if c not in front_cols]
-    df = df[front_cols + other_cols]
+    return df[front_cols + other_cols]
 
+
+def main():
+    df = build_model_ready(pd.read_parquet(MAIN_DATA))
     df.to_csv(MODEL_CSV, index=False, encoding="utf-8-sig")
     df.to_parquet(MODEL_PARQUET, index=False)
 

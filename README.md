@@ -76,6 +76,19 @@ python build_model_ready.py
 `build_model_ready.py` requires `panel/main_data.parquet`, so it must run after at least
 one successful `downloader.py` run.
 
+## Daily comparison and missing prices
+
+The model-ready features compare adjacent calendar dates for the same
+snapshot-derived station and fuel key. After a gap, or when either price is
+missing, the daily change and change flag are missing. A zero flag therefore
+means two comparable observations had the same price. The leave-one-out mean
+uses other nonmissing prices in the same municipality, fuel and date. It
+requires a valid focal price and at least one valid comparison price.
+
+Run the offline feature tests with:
+
+    python -m unittest discover -s tests -v
+
 ## Limitations
 
 - The scraper depends on the current DGEG page structure (the fuel dropdown, the search
